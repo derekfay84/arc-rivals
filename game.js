@@ -250,8 +250,8 @@ function gauss(){let u=0,v=0;while(!u)u=Math.random();while(!v)v=Math.random();r
 const roster=[
   {name:'Ridge Ranger', style:'ranger', coat:'#56694b', skin:'#bb855f'},
   {name:'Night Scout', style:'scout', coat:'#575271', skin:'#91684e'},
-  {name:'John D. Rockefeller', style:'hat', coat:'#323d4b', skin:'#dfb799'},
-  {name:'Andrew Carnegie', style:'beard', coat:'#51444b', skin:'#e1bba1'}
+  {name:'Dusk Warden', style:'hat', coat:'#323d4b', skin:'#dfb799'},
+  {name:'Old Fletcher', style:'beard', coat:'#51444b', skin:'#e1bba1'}
 ];
 const LEVELS={
   easy:  {sigma:14, decay:.9,  min:7,   windErr:10, think:1.25},
