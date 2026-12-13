@@ -29,6 +29,7 @@ Drag backward anywhere in the arena to draw the bow. The farther you pull, the h
 | `Space` | Fire (or go to the next level after a match ends) |
 | `Esc` | Cancel the current draw |
 | `1`–`4` | Choose an arrow type: normal, heavy, split or rope |
+| `B` / `M` / `E` | Use a skill: Barrier, Mend or Eagle Eye |
 
 ## Special arrows
 
@@ -39,6 +40,16 @@ In vs. computer and two-player matches, each archer gets one special arrow per m
 - **Rope**: does half damage, but a hit pins your opponent so they lose their next turn.
 
 The computer uses its special arrow too. It saves the heavy arrow for when one body hit would win.
+
+## Skills
+
+In vs. computer and two-player matches, each archer also gets one skill per match. Using a skill doesn't spend your shot: you still fire afterwards. Choose it from the bar under the arena, or press its key.
+
+- **Barrier** (`B`): raises a shield wall just in front of you. It blocks 2 enemy arrows, or lasts through 2 of your opponent's shots, whichever comes first. Your own arrows pass through it, but a steep lob can still drop over it.
+- **Mend** (`M`): heals 30 health. You can't use it at full health.
+- **Eagle Eye** (`E`): for this shot, shows the full flight path, wind included, up to whatever it would hit first.
+
+The computer mends when it's badly hurt and sometimes raises a barrier when it's behind. It aims around your barrier, usually by lobbing over it.
 
 ## How it works
 

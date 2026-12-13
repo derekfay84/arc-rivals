@@ -284,6 +284,14 @@ if(!LEVELS[skill])skill='normal';
 let selected=[0,1];
 let turn=0, round=1, health=[100,100], phase='ready', aim, projectiles=[], timer, drag=null;
 let arrowSel=['normal','normal'], specialUsed=[false,false], pinned=[false,false];
+// Skills: one per archer per match, used on your own turn without spending the shot.
+const SKILLS={
+  barrier:{name:'Barrier',  key:'b'},
+  mend:   {name:'Mend',     key:'m'},
+  eagle:  {name:'Eagle Eye',key:'e'}
+};
+const BARRIER_HITS=2, BARRIER_TURNS=2, MEND_HP=30;
+let skillUsed=[false,false], barrier=[null,null], eagle=[false,false];
 let matchShots=[0,0], matchHits=[0,0], turnHit=false, record='';
 let impacts=[], droplets=[], floaters=[], stuck=[[],[]], ghost=[null,null];
 let flinch=[0,0], fall=[0,0], drawAmt=[0,0];
@@ -332,6 +340,10 @@ const sfx={
   hit(){this.noise(.16,{vol:.4,freq:700,to:180,q:1.2});this.tone(130,.18,{type:'square',vol:.05,slide:.5});},
   headshot(){this.hit();this.tone(1320,.35,{vol:.07,slide:1,delay:.03});this.tone(1980,.3,{vol:.04,slide:1,delay:.06});},
   turn(){this.tone(660,.06,{vol:.05,slide:1});},
+  barrier(){[330,440,587].forEach((f,i)=>this.tone(f,.3,{type:'sine',vol:.05,slide:1.02,delay:i*.05}));this.noise(.4,{vol:.05,freq:5000,to:2500,q:4});},
+  barrierHit(){this.tone(880,.22,{type:'sine',vol:.07,slide:.7});this.noise(.15,{vol:.12,freq:3000,to:900,q:2});},
+  mend(){[523,659,784].forEach((f,i)=>this.tone(f,.2,{type:'sine',vol:.05,slide:1,delay:i*.08}));},
+  eagle(){this.tone(1568,.25,{type:'sine',vol:.05,slide:1});this.tone(2093,.3,{type:'sine',vol:.03,slide:1,delay:.08});},
   split(){this.noise(.18,{vol:.12,freq:3200,to:1400,q:3});this.tone(990,.12,{vol:.04,slide:1.3});},
   target(){[880,1175].forEach((f,i)=>this.tone(f,.14,{vol:.06,slide:1,delay:i*.07}));},
   win(){[523,659,784,1047].forEach((f,i)=>this.tone(f,.26,{vol:.07,slide:1,delay:i*.11}));},
@@ -367,12 +379,57 @@ function syncQuiver(){
   const q=byId('quiver');
   q.hidden=mode==='practice';
   if(q.hidden)return;
-  byId('quiverLabel').textContent=heading().toUpperCase()+'  ·  '+(specialUsed[turn]?'SPECIAL USED':'1 SPECIAL LEFT');
+  byId('quiverLabel').textContent=heading().toUpperCase()+'  ·  ARROW '+(specialUsed[turn]?'USED':'READY')+'  ·  SKILL '+(skillUsed[turn]?'USED':'READY');
   q.querySelectorAll('[data-arrow]').forEach(b=>{
     const t=b.dataset.arrow;
     b.setAttribute('aria-pressed',arrowSel[turn]===t);
     b.disabled=!canAim()||(t!=='normal'&&specialUsed[turn]);
   });
+  q.querySelectorAll('[data-skill]').forEach(b=>{
+    const t=b.dataset.skill;
+    b.setAttribute('aria-pressed',(t==='eagle'&&eagle[turn])||(t==='barrier'&&!!barrier[turn]));
+    b.disabled=!canAim()||skillUsed[turn]||(t==='mend'&&health[turn]>=100);
+  });
+}
+// Applies a skill for player p. Returns false if it can't be used right now.
+function applySkill(p,type){
+  if(mode==='practice'||skillUsed[p]||!SKILLS[type])return false;
+  if(type==='mend'&&health[p]>=100)return false;
+  skillUsed[p]=true;
+  const {x,y}=archers[p];
+  if(type==='barrier'){
+    barrier[p]={hits:BARRIER_HITS,turns:BARRIER_TURNS,flash:1,rise:0};
+    addFloater(x+dirOf(p)*23,y-50,'BARRIER','#9fd8ff');sfx.barrier();
+    setStatus(heading(p)+' raises a barrier');
+  }else if(type==='mend'){
+    const gain=Math.min(MEND_HP,100-health[p]);health[p]+=gain;
+    addFloater(x,y-40,'+'+gain,'#9fe8a8',true);sfx.mend();
+    setStatus(heading(p)+' mends '+gain+' health');
+  }else{
+    eagle[p]=true;
+    addFloater(x,y-44,'EAGLE EYE','#ffe07a');sfx.eagle();
+    setStatus('Eagle Eye: the full flight path is shown for this shot');
+  }
+  updateHud();return true;
+}
+function useSkill(type){
+  if(!canAim())return;
+  if(type==='mend'&&health[turn]>=100&&!skillUsed[turn]){setStatus('Already at full health');return;}
+  applySkill(turn,type);
+}
+// Barrier geometry: a wall just in front of the archer, facing the opponent.
+function barrierBox(p){
+  const {x,y}=archers[p],d=dirOf(p),near=x+d*21,far=x+d*26;
+  return {x0:Math.min(near,far),x1:Math.max(near,far),y0:y-46,y1:y+2};
+}
+// Which archer's barrier (if any) is at (x,y) for an arrow shot by owner. Your own barrier lets your arrows through.
+function barrierAt(x,y,owner){
+  for(const p of [0,1]){
+    if(p===owner||!barrier[p])continue;
+    const b=barrierBox(p);
+    if(x>=b.x0&&x<=b.x1&&y>=b.y0&&y<=b.y1)return p;
+  }
+  return -1;
 }
 function selectArrow(type){
   if(mode==='practice'||!canAim()||!ARROWS[type])return;
@@ -434,6 +491,7 @@ function newMatch(){
   impacts=[];droplets=[];floaters=[];stuck=[[],[]];ghost=[null,null];
   flinch=[0,0];fall=[0,0];drawAmt=[0,0];overT=0;winner=-1;cpuShots=0;slow=0;freeze=0;
   arrowSel=['normal','normal'];specialUsed=[false,false];pinned=[false,false];
+  skillUsed=[false,false];barrier=[null,null];eagle=[false,false];
   matchShots=[0,0];matchHits=[0,0];turnHit=false;record='';
   aim=[{angle:45,power:70},{angle:45,power:70}];
   if(mode==='practice')placeTarget();
@@ -458,6 +516,12 @@ function showBanner(text,sub=''){banner={text,sub,t:0};}
 function nextTurn(){
   if(mode==='practice'){
     phase='ready';newWind();updateHud();setStatus('Aim for the target');return;
+  }
+  // The shooter's opponent's barrier has now stood through one more shot.
+  const guarded=1-turn,b=barrier[guarded];
+  if(b&&--b.turns<=0){
+    barrier[guarded]=null;
+    addFloater(archers[guarded].x+dirOf(guarded)*23,archers[guarded].y-50,'BARRIER FADES','#9fd8ff');
   }
   turn=1-turn;if(turn===0)round++;
   let skipped='';
@@ -508,6 +572,8 @@ function check(a){
       if(zone)return {kind:'archer',p,zone};
     }
   }
+  const bp=barrierAt(a.x,a.y,a.owner);
+  if(bp>=0)return {kind:'barrier',p:bp};
   const s=solidAt(a.x,a.y);
   if(s)return {kind:'ground',solid:s};
   if(a.x<-60||a.x>W+60||a.y>H+20)return {kind:'out'};
@@ -522,7 +588,7 @@ function fire(){
   if(phase!=='ready'&&phase!=='cpu')return;
   const a=aim[turn],type=mode==='practice'?'normal':arrowSel[turn];
   if(type!=='normal')specialUsed[turn]=true;
-  arrowSel[turn]='normal';
+  arrowSel[turn]='normal';eagle[turn]=false;
   phase='flight';drag=null;drawAmt[turn]=0;turnHit=false;
   projectiles=[launch(turn,a.angle,a.power,type)];
   if(mode==='practice')shots++;else matchShots[turn]++;
@@ -578,6 +644,16 @@ function resolve(a,r){
       addFloater(archers[p].x,archers[p].y-44,'PINNED','#d9b36c');
       setStatus('Pinned! '+heading(p)+' loses their next turn');
     }else setStatus(self?'Ouch! '+heading(p)+' hit themselves':r.zone==='head'?'Headshot!':r.zone==='body'?'Solid hit!':'Clipped the legs');
+  }else if(r.kind==='barrier'){
+    const p=r.p,b=barrier[p],bx=barrierBox(p);
+    b.hits--;b.flash=1;
+    puff(a.x,a.y,12,['#9fd8ff','#e6f6ff','#6fb6e8'],1.2);
+    sfx.barrierHit();shake=1.6;
+    if(b.hits<=0){
+      barrier[p]=null;puff((bx.x0+bx.x1)/2,bx.y0+20,22,['#9fd8ff','#e6f6ff','#6fb6e8'],1.6);
+      addFloater((bx.x0+bx.x1)/2,bx.y0-6,'BARRIER BROKEN','#9fd8ff');
+    }
+    if(!turnHit&&phase!=='over')setStatus('Blocked by '+heading(p)+'’s barrier'+(barrier[p]?'':'. It shatters!'));
   }else if(r.kind==='target'){
     hits++;streak++;
     if(streak>bestStreak){bestStreak=streak;store.set('bestStreak',bestStreak);}
@@ -623,7 +699,7 @@ function simMiss(p,angle,power,w,tx,ty,t0=worldT,type='normal'){
   for(let i=0;i<240*7;i++){
     step(a,SUB*2,w);
     const d=Math.hypot(a.x-tx,a.y-ty);if(d<best)best=d;
-    if(d<3||a.x<-60||a.x>W+60||a.y>H+20||solidAt(a.x,a.y,t0+a.t))break;
+    if(d<3||a.x<-60||a.x>W+60||a.y>H+20||barrierAt(a.x,a.y,p)>=0||solidAt(a.x,a.y,t0+a.t))break;
   }
   return best;
 }
@@ -664,7 +740,21 @@ function planCpuShot(){
   if(type==='heavy'&&best.miss>6){type='normal';best=solveCpu(type,windGuess,tx,ty,t0);}
   return {angle:best.angle,power:clamp(best.power+gauss()*sigma,5,100),type};
 }
+// The computer mends when it's badly hurt, and sometimes raises a barrier when it's losing.
+// It already reads the flight path, so it never takes Eagle Eye.
+function chooseCpuSkill(){
+  if(skillUsed[1])return null;
+  if(health[1]<=40)return 'mend';
+  if(health[1]<=70&&health[1]<health[0]&&Math.random()<(skill==='easy'?.3:.5))return 'barrier';
+  return null;
+}
 function startCpuAim(){
+  if(phase!=='cpu')return;
+  const s=chooseCpuSkill();
+  if(s){applySkill(1,s);phase='cpu';timer=setTimeout(aimCpu,700);return;}
+  aimCpu();
+}
+function aimCpu(){
   if(phase!=='cpu')return;
   const plan=planCpuShot();
   arrowSel[1]=plan.type;updateHud();
@@ -799,6 +889,19 @@ function drawAimAids(){
     rect(ctx,s.x+s.vx*t-1,s.y+s.vy*t+.5*s.g*t*t-1,2,2,'#ffe2ab');
   }
   ctx.globalAlpha=1;
+  // Eagle Eye: the whole flight, wind included, up to whatever it would hit first.
+  if(eagle[p]&&mode!=='practice'){
+    const e=launch(p,a.angle,a.power,arrowSel[p]);
+    ctx.fillStyle='rgba(255,224,122,.75)';
+    for(let i=0;i<240*7;i++){
+      step(e,SUB*2,wind);
+      if(e.x<-10||e.x>W+10||e.y>H+10)break;
+      if(e.t>.35&&hitZone(e,1-p))break;
+      if(barrierAt(e.x,e.y,p)>=0||solidAt(e.x,e.y,worldT+e.t))break;
+      if(i%6===0&&e.y>0)ctx.fillRect(Math.round(e.x),Math.round(e.y),2,1);
+    }
+    oval(e.x,e.y,2.5,2.5,'rgba(255,224,122,.9)');
+  }
   // angle tag
   const lx=archers[p].x,ly=archers[p].y-46;
   ctx.font='bold 8px monospace';ctx.textAlign='center';
@@ -816,6 +919,21 @@ function drawAimAids(){
     ctx.beginPath();ctx.moveTo(drag.cx,drag.cy);ctx.lineTo(drag.px,drag.py);ctx.stroke();
     ctx.setLineDash([]);oval(drag.cx,drag.cy,2,2,'rgba(255,226,171,.7)');ctx.restore();
   }
+}
+function drawBarrier(p){
+  const b=barrier[p],bx=barrierBox(p),h=(bx.y1-bx.y0)*easeOut(Math.min(1,b.rise));
+  const top=bx.y1-h,w=bx.x1-bx.x0;
+  ctx.save();
+  ctx.globalAlpha=.32+.4*b.flash+.06*Math.sin(worldT*5);
+  ctx.fillStyle='#8fcbff';ctx.fillRect(bx.x0,top,w,h);
+  ctx.globalAlpha=.75+.25*b.flash;
+  ctx.fillStyle='#dff2ff';ctx.fillRect(p?bx.x0:bx.x1-1,top,1,h); // bright face toward the opponent
+  // shimmer lines drifting up
+  ctx.fillStyle='rgba(230,246,255,.55)';
+  for(let i=0;i<3;i++){const yy=bx.y1-((worldT*18+i*15)%Math.max(1,h));ctx.fillRect(bx.x0,yy,w,1);}
+  // one pip per hit it can still take
+  for(let i=0;i<b.hits;i++)rect(ctx,bx.x0+w/2-1,top-5-i*4,2,2,'#bfe6ff');
+  ctx.restore();
 }
 function drawFlight(a){
   // a rope arrow pays out its rope behind it
@@ -853,6 +971,7 @@ function draw(){
   archer(0);
   if(mode==='practice'){drawTarget();for(const i of impacts)if(i.onTarget)arrowShape(ctx,i.x,i.y,Math.atan2(i.vy,i.vx));}
   else archer(1);
+  if(mode!=='practice')for(const p of [0,1])if(barrier[p])drawBarrier(p);
   if(canAim())drawAimAids();
   for(const a of projectiles)drawFlight(a);
   ctx.save();
@@ -896,7 +1015,8 @@ function resizeField(){
 // ---------------------------------------------------------------------------
 let last=performance.now();
 function frame(now){
-  let rdt=Math.min((now-last)/1000,.05);last=now;
+  // Clamped at 0: the first animation frame's timestamp can be earlier than the start time.
+  let rdt=clamp((now-last)/1000,0,.05);last=now;
   shake=Math.max(0,shake-rdt*14);
   if(banner)banner.t+=rdt;
   if(phase==='over')overT+=rdt;
@@ -909,6 +1029,7 @@ function frame(now){
   if(slow>0){slow-=rdt;dt*=.3;}
   worldT+=dt;
   for(const p of [0,1]){
+    const b=barrier[p];if(b){b.rise+=rdt*3;b.flash=Math.max(0,b.flash-rdt*3);}
     flinch[p]=Math.max(0,flinch[p]-dt*4);
     if(health[p]<=0)fall[p]=Math.min(1,fall[p]+dt*1.8);
   }
@@ -994,6 +1115,8 @@ document.addEventListener('keydown',e=>{
   if(!canAim()||drag)return;
   const pick=Object.keys(ARROWS).find(t=>ARROWS[t].key===e.key);
   if(pick){e.preventDefault();selectArrow(pick);return;}
+  const sk=!e.ctrlKey&&!e.metaKey&&!e.altKey&&Object.keys(SKILLS).find(t=>SKILLS[t].key===e.key.toLowerCase());
+  if(sk){e.preventDefault();useSkill(sk);return;}
   const a=aim[turn],stepSize=e.shiftKey?5:1;
   switch(e.key){
     case 'ArrowUp':a.angle=clamp(a.angle+stepSize,2,88);break;
@@ -1036,6 +1159,9 @@ selected.forEach((choice,p)=>{
 });
 document.querySelectorAll('[data-arrow]').forEach(button=>button.onclick=()=>{
   selectArrow(button.dataset.arrow);field.focus({preventScroll:true,focusVisible:false});
+});
+document.querySelectorAll('[data-skill]').forEach(button=>button.onclick=()=>{
+  useSkill(button.dataset.skill);field.focus({preventScroll:true,focusVisible:false});
 });
 fillLevelPick();
 levelPick.onchange=()=>{levelNo=Number(levelPick.value);wins=[0,0];newMatch();field.focus({preventScroll:true,focusVisible:false});};
