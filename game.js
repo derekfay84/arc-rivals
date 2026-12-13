@@ -2,6 +2,11 @@
 const byId = id => document.getElementById(id);
 const field = byId('field');
 const levelPick = byId('levelPick');
+// Saved between visits. Older keys (ridge.level, ridge.sound) are plain strings; these are JSON.
+const store={
+  get(k,d){try{const v=localStorage.getItem('ridge.'+k);return v===null?d:JSON.parse(v);}catch{return d;}},
+  set(k,v){try{localStorage.setItem('ridge.'+k,JSON.stringify(v));}catch{}}
+};
 const ctx = field.getContext('2d');
 const W=640, H=256;
 // The painted backdrop (sky, mountains, forest) never changes; each level paints its cliffs and obstacles on top.
@@ -11,6 +16,11 @@ const sk = sky.getContext('2d');
 const landscape = document.createElement('canvas');
 landscape.width=W;landscape.height=H;
 const bg = landscape.getContext('2d');
+// Night darkness, redrawn each frame with holes cut out where there is light.
+const shade = document.createElement('canvas');
+shade.width=W;shade.height=H;
+const sh = shade.getContext('2d');
+let embers=[];
 function makeRng(s){
   s=s>>>0;
   return ()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};
@@ -38,19 +48,48 @@ function pine(c,x,y,h,color) {
     poly(c,[[x,top],[x-width,top+h*.34],[x+width,top+h*.34]],color);
   }
 }
+// Selectable backdrops. Night darkens the arena (see drawNight) and turns every arrow into a fire arrow.
+const SCENES={
+  twilight:{name:'Twilight', sky:['#74668f','#d695a3','#ffd298'], stars:[55,85,'#f2caba'],
+    sun:[344,83,24,'#ffe3a6'], clouds:['#d49ca8','#edb2ae'], far:['#bf91a3','#ad869e'], mid:['#98859e','#877791'],
+    forest:['#776f8b','#625e7b','#494b66','#373b54']},
+  midday:{name:'Midday', sky:['#5f9fd8','#a6d0ee','#e9f2e4'], stars:null,
+    sun:[150,42,16,'#fffbe8'], clouds:['#eef5fa','#ffffff'], far:['#a9bfd0','#98b0c4'], mid:['#8aa2b8','#7b93aa'],
+    forest:['#6f8f7a','#5a7a66','#466352','#354d40']},
+  autumn:{name:'Autumn', sky:['#8a76a2','#e59f7a','#ffd58c'], stars:[18,60,'#f6d0b4'],
+    sun:[476,94,28,'#ffd27e'], clouds:['#df9a82','#f2b98f'], far:['#c48d84','#b07c78'], mid:['#a3747a','#8f6670'],
+    forest:['#a0584a','#8a4a3f','#6e3d38','#53302f']},
+  night:{name:'Night', night:true, sky:['#121a44','#243066','#3b4a88'], stars:[170,150,'#e8ecff'],
+    moon:[470,50,14,'#eef1ff'], clouds:['#2e3870','#3a4682'], far:['#34407a','#2e386c'], mid:['#2a3262','#252c58'],
+    forest:['#222a52','#1c2346','#171c3a','#12162e']}
+};
+let scene=store.get('scene','twilight');
+if(!SCENES[scene])scene='twilight';
+const isNight=()=>!!SCENES[scene].night;
 function drawSky() {
+  const S=SCENES[scene];
+  random=makeRng(7846);
   const grad=sk.createLinearGradient(0,0,0,180);
-  grad.addColorStop(0,'#74668f');grad.addColorStop(.42,'#d695a3');grad.addColorStop(1,'#ffd298');
+  grad.addColorStop(0,S.sky[0]);grad.addColorStop(.42,S.sky[1]);grad.addColorStop(1,S.sky[2]);
   rect(sk,0,0,W,H,grad);
-  for(let i=0;i<55;i++)rect(sk,random()*W,random()*85,1,1,'#f2caba');
-  for(let y=-24;y<=24;y++) {
-    const w=Math.floor(Math.sqrt(576-y*y));
-    rect(sk,344-w,83+y,2*w,1,'#ffe3a6');
+  if(S.stars){
+    const [n,maxY,color]=S.stars;
+    for(let i=0;i<n;i++){const big=S.night&&random()<.08;rect(sk,random()*W,random()*maxY,big?2:1,big?2:1,color);}
+  }
+  const disc=([cx,cy,r,color])=>{
+    for(let y=-r;y<=r;y++){const w=Math.floor(Math.sqrt(r*r-y*y));rect(sk,cx-w,cy+y,2*w,1,color);}
+  };
+  if(S.sun)disc(S.sun);
+  if(S.moon){
+    const [mx,my,mr]=S.moon;
+    sk.globalAlpha=.12;disc([mx,my,mr+8,'#c9d4ff']);sk.globalAlpha=.2;disc([mx,my,mr+3,'#c9d4ff']);sk.globalAlpha=1;
+    disc(S.moon);
+    rect(sk,mx-6,my-4,4,3,'#cfd6f0');rect(sk,mx+3,my+2,3,3,'#cfd6f0');rect(sk,mx-2,my+6,2,2,'#cfd6f0');
   }
   for(let i=0;i<34;i++){
     const x=random()*670-30,y=random()*97,w=8+random()*48;
-    rect(sk,x,y,w,2,'#d49ca8');rect(sk,x+7,y-2,w*.55,2,'#d49ca8');
-    rect(sk,x+3,y+2,w*.72,1,'#edb2ae');
+    rect(sk,x,y,w,2,S.clouds[0]);rect(sk,x+7,y-2,w*.55,2,S.clouds[0]);
+    rect(sk,x+3,y+2,w*.72,1,S.clouds[1]);
   }
   function mountains(base,spacing,height,light,shadow) {
     for(let x=-spacing;x<680;x+=spacing*.7){
@@ -60,9 +99,9 @@ function drawSky() {
     }
     rect(sk,0,base,W,H-base,light);
   }
-  mountains(157,95,65,'#bf91a3','#ad869e');
-  mountains(184,139,78,'#98859e','#877791');
-  for(const [base,amp,h,color] of [[177,13,13,'#776f8b'],[196,17,20,'#625e7b'],[218,21,28,'#494b66'],[247,18,34,'#373b54']]){
+  mountains(157,95,65,...S.far);
+  mountains(184,139,78,...S.mid);
+  for(const [base,amp,h,color] of [[177,13,13,S.forest[0]],[196,17,20,S.forest[1]],[218,21,28,S.forest[2]],[247,18,34,S.forest[3]]]){
     for(let x=-2;x<645;x+=3){
       const y=base+Math.sin(x/47+base)*amp+Math.sin(x/20)*4;
       rect(sk,x,y,4,H-y,color);pine(sk,x,y+1,h*(.35+random()*.65),color);
@@ -269,11 +308,6 @@ const ARROWS={
   rope:  {name:'Rope arrow',  key:'4', g:1,    wind:1,  dmg:.5,  fletch:'#d9b36c'}
 };
 
-// Saved between visits. Older keys (ridge.level, ridge.sound) are plain strings; these are JSON.
-const store={
-  get(k,d){try{const v=localStorage.getItem('ridge.'+k);return v===null?d:JSON.parse(v);}catch{return d;}},
-  set(k,v){try{localStorage.setItem('ridge.'+k,JSON.stringify(v));}catch{}}
-};
 let progress=store.get('progress',{level:0,max:0});
 if(!Number.isInteger(progress.level)||progress.level<0)progress={level:0,max:0};
 let stats=store.get('stats',{}); // level number -> {shots: fewest shots to win, acc: best accuracy %}
@@ -344,6 +378,7 @@ const sfx={
   barrierHit(){this.tone(880,.22,{type:'sine',vol:.07,slide:.7});this.noise(.15,{vol:.12,freq:3000,to:900,q:2});},
   mend(){[523,659,784].forEach((f,i)=>this.tone(f,.2,{type:'sine',vol:.05,slide:1,delay:i*.08}));},
   eagle(){this.tone(1568,.25,{type:'sine',vol:.05,slide:1});this.tone(2093,.3,{type:'sine',vol:.03,slide:1,delay:.08});},
+  ignite(){this.noise(.45,{vol:.09,freq:700,to:250,type:'lowpass'});this.noise(.25,{vol:.05,freq:2400,to:1200,q:1.5,delay:.05});},
   split(){this.noise(.18,{vol:.12,freq:3200,to:1400,q:3});this.tone(990,.12,{vol:.04,slide:1.3});},
   target(){[880,1175].forEach((f,i)=>this.tone(f,.14,{vol:.06,slide:1,delay:i*.07}));},
   win(){[523,659,784,1047].forEach((f,i)=>this.tone(f,.26,{vol:.07,slide:1,delay:i*.11}));},
@@ -488,7 +523,7 @@ function newMatch(){
   clearTimeout(timer);
   archers=buildLevel(levelNo).map(x=>({x,y:Math.round(surfaceY(x))}));
   turn=0;round=1;health=[100,100];phase='ready';projectiles=[];drag=null;cpuAnim=null;
-  impacts=[];droplets=[];floaters=[];stuck=[[],[]];ghost=[null,null];
+  impacts=[];droplets=[];floaters=[];stuck=[[],[]];ghost=[null,null];embers=[];
   flinch=[0,0];fall=[0,0];drawAmt=[0,0];overT=0;winner=-1;cpuShots=0;slow=0;freeze=0;
   arrowSel=['normal','normal'];specialUsed=[false,false];pinned=[false,false];
   skillUsed=[false,false];barrier=[null,null];eagle=[false,false];
@@ -592,7 +627,7 @@ function fire(){
   phase='flight';drag=null;drawAmt[turn]=0;turnHit=false;
   projectiles=[launch(turn,a.angle,a.power,type)];
   if(mode==='practice')shots++;else matchShots[turn]++;
-  sfx.release(a.power);updateHud();setStatus(ARROWS[type].name+' in flight');
+  sfx.release(a.power);if(isNight())sfx.ignite();updateHud();setStatus(ARROWS[type].name+' in flight');
 }
 function addFloater(x,y,text,color,big=false){floaters.push({x,y,text,color,big,life:1.3});}
 function puff(x,y,count,colors,power=1){
@@ -624,7 +659,7 @@ function resolve(a,r){
     if(!self&&!turnHit){turnHit=true;matchHits[a.owner]++;}
     // Embed the arrow in the archer (stored in that archer's facing-local space).
     const d=dirOf(p);
-    stuck[p].push({x:(a.x-archers[p].x)*d,y:a.y-archers[p].y,ang:Math.atan2(a.vy,a.vx*d),type:a.type});
+    stuck[p].push({x:(a.x-archers[p].x)*d,y:a.y-archers[p].y,ang:Math.atan2(a.vy,a.vx*d),type:a.type,burn:isNight()?3:0});
     flinch[p]=1;hurtFlash(p);
     shake=r.zone==='head'?6:4;freeze=r.zone==='head'?.16:.09;
     spurt(a,ko?3.6:r.zone==='head'?2:1);
@@ -658,7 +693,7 @@ function resolve(a,r){
     hits++;streak++;
     if(streak>bestStreak){bestStreak=streak;store.set('bestStreak',bestStreak);}
     phase='pause';
-    impacts.push({x:a.x,y:a.y,vx:a.vx,vy:a.vy,onTarget:true});
+    impacts.push({x:a.x,y:a.y,vx:a.vx,vy:a.vy,onTarget:true,burn:isNight()?5:0});
     const label=r.ring===3?'BULLSEYE!':r.ring===2?'GREAT':'HIT';
     addFloater(a.x,a.y-12,label,r.ring===3?'#ffe07a':'#fff2dc',r.ring===3);
     shake=r.ring===3?4:2;freeze=.08;sfx.thunk();sfx.target();
@@ -671,7 +706,7 @@ function resolve(a,r){
     return;
   }else if(r.kind==='ground'){
     const m=r.solid.mover, dy=m?moverOffset(m):0;
-    if(a.y<H){impacts.push({x:a.x,y:a.y-dy,vx:a.vx,vy:a.vy,mover:m,type:a.type});if(impacts.length>24)impacts.shift();}
+    if(a.y<H){impacts.push({x:a.x,y:a.y-dy,vx:a.vx,vy:a.vy,mover:m,type:a.type,burn:isNight()?5:0});if(impacts.length>24)impacts.shift();}
     puff(a.x,a.y,10,r.solid.label==='barricade'||r.solid.label==='pine tree'?['#a87a58','#6b4a3c','#d2a070']:['#b78b68','#8c6a58','#d2a070']);
     sfx.thunk();shake=a.type==='heavy'?2.4:1.2;
     if(mode==='practice')streak=0;
@@ -773,12 +808,21 @@ function stroke(points,color,width){
 function oval(x,y,rx,ry,color){
   ctx.fillStyle=color;ctx.beginPath();ctx.ellipse(x,y,rx,ry,0,0,2*Math.PI);ctx.fill();
 }
-function arrowShape(c,x,y,ang,len=12,type='normal'){
+function arrowShape(c,x,y,ang,len=12,type='normal',fire=0){
   const dx=Math.cos(ang),dy=Math.sin(ang);
   line(c,x-(len-2)*dx,y-(len-2)*dy,x,y,'#332e3a');
   line(c,x-len*dx,y-len*dy,x-(len-3)*dx,y-(len-3)*dy,(ARROWS[type]||ARROWS.normal).fletch,2);
   if(type==='heavy')rect(c,x-1-dx,y-1-dy,2,2,'#1b1822'); // iron head
+  if(fire>0)flame(c,x-3*dx,y-3*dy,fire);
 }
+// A flickering flame wrapped around the shaft just behind the head. size 0..1 shrinks as it burns out.
+function flame(c,x,y,size=1){
+  const f=Math.random(),s=Math.max(.35,Math.min(1,size));
+  rect(c,x-1,y-1,2,2,'#e8572a');
+  rect(c,x-.5,y-1.5-f*2*s,1.5,1+f*2*s,'#ff9a3c');
+  if(f>.35)rect(c,x-.5+(f-.5)*2,y-3-f*3*s,1,1,'#ffe08a');
+}
+const burnLeft=b=>b>0?Math.min(1,b/2):0;
 const easeOut=t=>1-(1-t)**3;
 function archer(p){
   const {x,y}=archers[p], avatar=roster[selected[p]], ink='#292634';
@@ -812,11 +856,11 @@ function archer(p){
   const flex=drawAmt[p]*1.2;
   stroke([[5-flex,-9],[8,-6],[10,-2],[10,2],[8,7],[5-flex,10]],'#915b35',1.4);
   stroke([[5-flex,-9],[pull,0],[5-flex,10]],'#f9ddba',.65);
-  if(nocked)arrowShape(ctx,pull+13,0,0,13,mode==='practice'?'normal':arrowSel[p]);
+  if(nocked)arrowShape(ctx,pull+13,0,0,13,mode==='practice'?'normal':arrowSel[p],isNight()?1:0);
   ctx.restore();
   stroke([[0,-22],[4,-19],[9+10*Math.cos(angle),-21-10*Math.sin(angle)]],avatar.coat,2.3);
   stroke([[-2,-22],[-5,-19],[9+pull*Math.cos(angle),-21-pull*Math.sin(angle)]],avatar.skin,1.7);
-  for(const s of stuck[p])arrowShape(ctx,s.x+Math.cos(s.ang)*2.5,s.y+Math.sin(s.ang)*2.5,s.ang,11,s.type);
+  for(const s of stuck[p])arrowShape(ctx,s.x+Math.cos(s.ang)*2.5,s.y+Math.sin(s.ang)*2.5,s.ang,11,s.type,burnLeft(s.burn));
   ctx.restore();
   if(pinned[p]){
     // rope from the waist to a stake behind the archer
@@ -832,7 +876,7 @@ function drawTarget(){
     ctx.fillStyle=color;ctx.beginPath();ctx.arc(targetX,ty,r,0,Math.PI*2);ctx.fill();
   }
 }
-function drawWind(){
+function drawWindStreaks(){
   // drifting streaks in the sky
   ctx.save();
   const strength=Math.abs(wind)/MAX_WIND;
@@ -842,7 +886,9 @@ function drawWind(){
     ctx.fillRect(Math.round(wind<0?w.x:w.x-len),Math.round(w.y),Math.max(1,len),1);
   }
   ctx.restore();
-  // gauge
+}
+function drawWindGauge(){
+  const strength=Math.abs(wind)/MAX_WIND;
   const cx=W/2,y=8;
   ctx.save();
   ctx.fillStyle='rgba(32,28,44,.82)';ctx.fillRect(cx-42,y,84,18);
@@ -953,30 +999,103 @@ function drawFlight(a){
     poly(ctx,[[x,3],[x-4,9],[x+4,9]],'#ffe2ab');
     ctx.font='bold 7px monospace';ctx.textAlign='center';ctx.fillStyle='#ffe2ab';
     ctx.fillText(Math.round(-a.y/4)+'m',x,18);
-  }else arrowShape(ctx,a.x,a.y,Math.atan2(a.vy,a.vx),12,a.type);
+  }else arrowShape(ctx,a.x,a.y,Math.atan2(a.vy,a.vx),12,a.type,isNight()?1:0);
 }
 function textOutlined(text,x,y,color,size){
   ctx.font='bold '+size+'px monospace';ctx.textAlign='center';
   ctx.lineWidth=3;ctx.lineJoin='round';ctx.strokeStyle='rgba(30,24,38,.9)';ctx.strokeText(text,x,y);
   ctx.fillStyle=color;ctx.fillText(text,x,y);
 }
+const impactY=i=>i.y+(i.mover?moverOffset(i.mover):0);
+// Everything that gives off light at night: {x,y,r,a (how much darkness it clears), warm (fire glow)}.
+function nightLights(){
+  const L=[],flick=()=>.9+Math.random()*.2;
+  const S=SCENES[scene];
+  if(S.moon)L.push({x:S.moon[0],y:S.moon[1],r:60,a:.55});
+  for(const p of [0,1]){
+    if(mode==='practice'&&p===1)continue;
+    const o=origin(p);
+    L.push({x:archers[p].x,y:archers[p].y-16,r:30,a:.35}); // faint ambient so both archers stay visible
+    const nocked=turn===p&&(phase==='ready'||phase==='cpu')&&health[p]>0;
+    if(nocked)L.push({x:o.x+dirOf(p)*8,y:o.y-4,r:42*flick(),a:.95,warm:.8});
+    for(const s of stuck[p])if(s.burn>0){
+      const b=burnLeft(s.burn);
+      L.push({x:archers[p].x+s.x*dirOf(p),y:archers[p].y+s.y,r:28*b*flick(),a:.85*b,warm:.7*b});
+    }
+    if(barrier[p]){const bx=barrierBox(p);L.push({x:(bx.x0+bx.x1)/2,y:bx.y0+24,r:34,a:.55});}
+  }
+  if(mode==='practice')L.push({x:targetX,y:targetY(),r:26,a:.4});
+  for(const a of projectiles)L.push({x:a.x,y:a.y,r:48*flick(),a:1,warm:1});
+  for(const i of impacts)if(i.burn>0){
+    const b=burnLeft(i.burn);
+    L.push({x:i.x,y:impactY(i),r:32*b*flick(),a:.9*b,warm:.8*b});
+  }
+  return L;
+}
+function drawNight(){
+  const lights=nightLights();
+  sh.globalCompositeOperation='source-over';
+  sh.clearRect(0,0,W,H);
+  sh.fillStyle='rgba(4,6,20,.58)';sh.fillRect(0,0,W,H);
+  sh.globalCompositeOperation='destination-out';
+  for(const l of lights){
+    if(l.r<=1)continue;
+    const g=sh.createRadialGradient(l.x,l.y,0,l.x,l.y,l.r);
+    g.addColorStop(0,'rgba(0,0,0,'+l.a+')');g.addColorStop(.5,'rgba(0,0,0,'+l.a*.6+')');g.addColorStop(1,'rgba(0,0,0,0)');
+    sh.fillStyle=g;sh.fillRect(l.x-l.r,l.y-l.r,l.r*2,l.r*2);
+  }
+  ctx.save();
+  ctx.imageSmoothingEnabled=true;ctx.drawImage(shade,0,0);
+  // warm firelight on top
+  ctx.globalCompositeOperation='lighter';
+  for(const l of lights){
+    if(!l.warm||l.r<=1)continue;
+    const r=l.r*.7,g=ctx.createRadialGradient(l.x,l.y,0,l.x,l.y,r);
+    g.addColorStop(0,'rgba(255,150,60,'+(.32*l.warm)+')');g.addColorStop(1,'rgba(255,120,40,0)');
+    ctx.fillStyle=g;ctx.fillRect(l.x-r,l.y-r,r*2,r*2);
+  }
+  for(const e of embers){
+    const k=clamp(e.life/e.max,0,1);
+    ctx.fillStyle=k>.6?'#ffe08a':k>.3?'#ff9a3c':'#c8452a';
+    ctx.globalAlpha=Math.min(1,k*1.6);
+    ctx.fillRect(Math.round(e.x),Math.round(e.y),1,1);
+  }
+  ctx.restore();
+}
+function spawnEmber(x,y,spread=1){
+  embers.push({x:x+(Math.random()-.5)*2*spread,y,vx:(Math.random()-.5)*12,vy:-8-Math.random()*18,life:.5+Math.random()*.5,max:1});
+  if(embers.length>220)embers.shift();
+}
+// Burn timers and embers; only run at night.
+function updateFire(dt){
+  for(const i of impacts)if(i.burn>0){i.burn-=dt;if(Math.random()<dt*14*burnLeft(i.burn))spawnEmber(i.x,impactY(i)-2);}
+  for(const p of [0,1])for(const s of stuck[p])if(s.burn>0){
+    s.burn-=dt;if(Math.random()<dt*10*burnLeft(s.burn))spawnEmber(archers[p].x+s.x*dirOf(p),archers[p].y+s.y-2);
+  }
+  for(const a of projectiles)if(Math.random()<dt*45)spawnEmber(a.x,a.y);
+  if(canAim()||phase==='cpu'){const o=origin(turn);if(Math.random()<dt*8)spawnEmber(o.x+dirOf(turn)*10,o.y-2);}
+  for(const e of embers){e.vx+=wind*.6*dt;e.vy+=6*dt;e.x+=e.vx*dt;e.y+=e.vy*dt;e.life-=dt;}
+  embers=embers.filter(e=>e.life>0);
+}
 function draw(){
   ctx.save();
   ctx.fillStyle='#20202d';ctx.fillRect(0,0,W,H);
   if(shake>0)ctx.translate((Math.random()-.5)*shake*2,(Math.random()-.5)*shake*2);
   ctx.imageSmoothingEnabled=false;ctx.drawImage(landscape,0,0);
-  drawWind();
+  drawWindStreaks();
   for(const m of movers)ctx.drawImage(m.sprite,Math.round(m.x-m.w/2-6),Math.round(m.y-6+moverOffset(m)));
-  for(const i of impacts)if(!i.onTarget)arrowShape(ctx,i.x,i.y+(i.mover?moverOffset(i.mover):0),Math.atan2(i.vy,i.vx),12,i.type);
+  for(const i of impacts)if(!i.onTarget)arrowShape(ctx,i.x,impactY(i),Math.atan2(i.vy,i.vx),12,i.type,burnLeft(i.burn));
   archer(0);
-  if(mode==='practice'){drawTarget();for(const i of impacts)if(i.onTarget)arrowShape(ctx,i.x,i.y,Math.atan2(i.vy,i.vx));}
+  if(mode==='practice'){drawTarget();for(const i of impacts)if(i.onTarget)arrowShape(ctx,i.x,i.y,Math.atan2(i.vy,i.vx),12,'normal',burnLeft(i.burn));}
   else archer(1);
   if(mode!=='practice')for(const p of [0,1])if(barrier[p])drawBarrier(p);
-  if(canAim())drawAimAids();
   for(const a of projectiles)drawFlight(a);
   ctx.save();
   for(const d of droplets){ctx.globalAlpha=clamp(d.life*4,0,1);oval(d.x,d.y,d.radius,d.radius*.8,d.color);}
   ctx.restore();
+  if(isNight())drawNight();
+  drawWindGauge();
+  if(canAim())drawAimAids();
   for(const f of floaters){
     ctx.globalAlpha=clamp(f.life*2,0,1);
     const pop=f.big?1+Math.max(0,f.life-1.05)*3:1;
@@ -1061,6 +1180,7 @@ function frame(now){
     }
     droplets=droplets.filter(d=>d.life>0);
   }
+  if(isNight())updateFire(dt);else if(embers.length)embers=[];
   for(const f of floaters){f.y-=14*rdt;f.life-=rdt;}
   floaters=floaters.filter(f=>f.life>0);
   draw();
@@ -1163,7 +1283,21 @@ document.querySelectorAll('[data-arrow]').forEach(button=>button.onclick=()=>{
 document.querySelectorAll('[data-skill]').forEach(button=>button.onclick=()=>{
   useSkill(button.dataset.skill);field.focus({preventScroll:true,focusVisible:false});
 });
+const scenePick=byId('scenePick');
+for(const [k,v] of Object.entries(SCENES))scenePick.add(new Option(v.name,k));
+scenePick.value=scene;
+function applyScene(){
+  drawSky();
+  if(level)buildLevel(levelNo); // repaint the cliffs over the new sky; same shapes, so the match carries on
+  field.setAttribute('aria-label',SCENES[scene].name+' mountain arena. Drag backward to draw and release to shoot. Arrow keys adjust aim and power, Space fires.');
+  draw();
+}
+scenePick.onchange=()=>{
+  scene=scenePick.value;store.set('scene',scene);applyScene();
+  for(const i of impacts)i.burn=0;for(const p of [0,1])for(const s of stuck[p])s.burn=0;
+  field.focus({preventScroll:true,focusVisible:false});
+};
 fillLevelPick();
 levelPick.onchange=()=>{levelNo=Number(levelPick.value);wins=[0,0];newMatch();field.focus({preventScroll:true,focusVisible:false});};
-syncButtons();syncSound();resetAll();resizeField();
+syncButtons();syncSound();resetAll();applyScene();resizeField();
 window.addEventListener('resize',resizeField);requestAnimationFrame(frame);

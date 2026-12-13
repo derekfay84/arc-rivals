@@ -1,6 +1,6 @@
 # Arc Rivals
 
-A turn-based pixel-art archery duel that runs in the browser. Two archers stand on opposite cliffs. They take turns shooting arrows across a twilight mountain valley and adjust each shot for distance, wind and obstacles.
+A turn-based pixel-art archery duel that runs in the browser. Two archers stand on opposite cliffs. They take turns shooting arrows across a mountain valley and adjust each shot for distance, wind and obstacles.
 
 ## Play
 
@@ -50,6 +50,12 @@ In vs. computer and two-player matches, each archer also gets one skill per matc
 - **Eagle Eye** (`E`): for this shot, shows the full flight path, wind included, up to whatever it would hit first.
 
 The computer mends when it's badly hurt and sometimes raises a barrier when it's behind. It aims around your barrier, usually by lobbing over it.
+
+## Scenes
+
+Pick a backdrop from the **Scene** menu in the roster panel: Twilight, Midday, Autumn or Night. Changing the scene doesn't restart the match, and the game remembers your choice.
+
+At night the arena goes dark and every arrow is a fire arrow. The arrow on your bow lights up your archer, a flaming arrow lights the sky as it flies and trails embers that drift with the wind, and arrows keep burning for a few seconds where they land. The fire is only for looks: it doesn't change damage.
 
 ## How it works
 
