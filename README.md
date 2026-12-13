@@ -15,7 +15,7 @@ python3 -m http.server
 
 - **Vs. computer**: play against an AI opponent set to Easy, Normal or Hard.
 - **Two players**: two people take turns on the same device.
-- **Practice**: shoot at a target and track your hits, streak and best streak.
+- **Practice**: shoot at a target and track your hits, streak and best streak. Every third hit moves you to the next level.
 
 ## Controls
 
@@ -26,16 +26,30 @@ Drag backward anywhere in the arena to draw the bow. The farther you pull, the h
 | `↑` / `↓` | Adjust angle |
 | `←` / `→` | Adjust power |
 | `Shift` | Change angle or power 5× faster |
-| `Space` | Fire (or start a rematch after a match ends) |
+| `Space` | Fire (or go to the next level after a match ends) |
 | `Esc` | Cancel the current draw |
+| `1`–`4` | Choose an arrow type: normal, heavy, split or rope |
+
+## Special arrows
+
+In vs. computer and two-player matches, each archer gets one special arrow per match. Choose it from the quiver bar under the arena, or press `2`, `3` or `4`.
+
+- **Heavy**: drops faster and the wind barely moves it. It does 40% more damage, but it may not reach on long levels.
+- **Split**: breaks into three arrows at the top of its arc: one short, one straight on, one long. Each does 60% damage.
+- **Rope**: does half damage, but a hit pins your opponent so they lose their next turn.
+
+The computer uses its special arrow too. It saves the heavy arrow for when one body hit would win.
 
 ## How it works
 
-- The wind changes every turn and is shown on the wind gauge.
+- The wind changes every turn and is shown on the wind gauge. In two-player mode the gauge also shows the next turn's wind, so you can see what your opponent will face.
 - Your last shot stays faintly on screen so you can adjust the next one.
 - Headshots deal the most damage.
 - Each match moves you to a new level. Nine levels are hand-made, including Twilight Ridge, Floating Isles and Drifting Stone. After those, levels are generated from the level number, so the game never runs out. Generated levels have their own cliffs and obstacles: pillars, floating rocks, moving platforms and walls.
-- You can choose the archers and the starting level from the roster panel.
+- You can choose the archers and the starting level from the roster panel. Pick **Endless** to start straight on generated levels.
+- Your progress is saved in the browser: the game picks up at the level you were on, and switching modes keeps your level.
+- Each level remembers your fewest shots to win and best accuracy. Records show in the level picker and the level banner, and a new record is announced on the win screen. Against the computer only your wins count.
+- Practice mode keeps your all-time best streak.
 - Sound is off by default. Turn it on with the button in the header; the game remembers your choice.
 
 ## Files
@@ -43,4 +57,3 @@ Drag backward anywhere in the arena to draw the bow. The farther you pull, the h
 - `index.html`: page layout, HUD and controls
 - `style.css`: styling
 - `game.js`: rendering, physics, level generation, computer opponent and sound
-# snow-kings-seige

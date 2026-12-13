@@ -10,3 +10,5 @@
 .fighter.hurt{animation:hurt .4s}@keyframes hurt{0%,100%{transform:none}20%{transform:translateX(-4px);color:#ff8a7a}40%{transform:translateX(4px)}60%{transform:translateX(-2px)}80%{transform:translateX(2px)}}
 .round{text-align:center}.score{margin-top:6px;color:#f6eee7;font-size:13px;letter-spacing:2px}
 h2.sub{margin-top:18px}.controls p+p{margin-top:-2px}.below>section{flex:1}
+
+.quiver{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:10px 20px;background:#242330;border-top:1px solid #373442}.quiver[hidden]{display:none}.qlabel{font:bold 11px "Courier New",monospace;letter-spacing:1.6px;color:#b3a8b8;margin-right:auto}.quiver button{padding:6px 10px;font-size:13px}.quiver button[aria-pressed=true]{background:#f1b185;border-color:#f1b185;color:#27202a}.quiver button[aria-pressed=true] kbd{background:#f7cfae;border-color:#d99a70;color:#27202a}.quiver button:disabled{opacity:.4;cursor:default}.quiver button:disabled:hover{background:#252432}.quiver button[aria-pressed=true]:disabled{opacity:.75}.quiver button[aria-pressed=true]:disabled:hover{background:#f1b185}@media(max-width:740px){.quiver{padding:8px 10px}.qlabel{width:100%;font-size:10px}}

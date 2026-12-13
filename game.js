@@ -1,6 +1,7 @@
 'use strict';
 const byId = id => document.getElementById(id);
 const field = byId('field');
+const levelPick = byId('levelPick');
 const ctx = field.getContext('2d');
 const W=640, H=256;
 // The painted backdrop (sky, mountains, forest) never changes; each level paints its cliffs and obstacles on top.
@@ -259,16 +260,36 @@ const LEVELS={
   hard:  {sigma:4.5,decay:.74, min:1.3, windErr:2,  think:.8}
 };
 const DAMAGE={head:[48,55], body:[30,38], legs:[17,23]};
+// Arrow types. Each player gets one special arrow (any non-normal type) per match.
+// g: gravity multiplier, wind: how much the wind pushes it, dmg: damage multiplier.
+const ARROWS={
+  normal:{name:'Arrow',       key:'1', g:1,    wind:1,  dmg:1,   fletch:'#eab988'},
+  heavy: {name:'Heavy arrow', key:'2', g:1.35, wind:.4, dmg:1.4, fletch:'#b9b2c4'},
+  split: {name:'Split arrow', key:'3', g:1,    wind:1,  dmg:.6,  fletch:'#8fd3e8'},
+  rope:  {name:'Rope arrow',  key:'4', g:1,    wind:1,  dmg:.5,  fletch:'#d9b36c'}
+};
 
-let mode='cpu', skill=localStorage.getItem('ridge.level')||'normal', levelNo=0;
+// Saved between visits. Older keys (ridge.level, ridge.sound) are plain strings; these are JSON.
+const store={
+  get(k,d){try{const v=localStorage.getItem('ridge.'+k);return v===null?d:JSON.parse(v);}catch{return d;}},
+  set(k,v){try{localStorage.setItem('ridge.'+k,JSON.stringify(v));}catch{}}
+};
+let progress=store.get('progress',{level:0,max:0});
+if(!Number.isInteger(progress.level)||progress.level<0)progress={level:0,max:0};
+let stats=store.get('stats',{}); // level number -> {shots: fewest shots to win, acc: best accuracy %}
+if(typeof stats!=='object'||!stats)stats={};
+
+let mode='cpu', skill=localStorage.getItem('ridge.level')||'normal', levelNo=progress.level;
 if(!LEVELS[skill])skill='normal';
 let selected=[0,1];
-let turn=0, round=1, health=[100,100], phase='ready', aim, projectile=null, timer, drag=null;
+let turn=0, round=1, health=[100,100], phase='ready', aim, projectiles=[], timer, drag=null;
+let arrowSel=['normal','normal'], specialUsed=[false,false], pinned=[false,false];
+let matchShots=[0,0], matchHits=[0,0], turnHit=false, record='';
 let impacts=[], droplets=[], floaters=[], stuck=[[],[]], ghost=[null,null];
 let flinch=[0,0], fall=[0,0], drawAmt=[0,0];
-let wind=0, windParticles=[], shake=0, freeze=0, slow=0, banner=null, overT=0, winner=-1;
+let wind=0, nextWind=null, windParticles=[], shake=0, freeze=0, slow=0, banner=null, overT=0, winner=-1;
 let wins=[0,0], cpuShots=0, cpuAnim=null;
-let hits=0, shots=0, streak=0, bestStreak=0, targetX=530;
+let hits=0, shots=0, streak=0, bestStreak=store.get('bestStreak',0)|0, targetX=530;
 for(let i=0;i<46;i++)windParticles.push({x:Math.random()*W,y:8+Math.random()*150,len:.5+Math.random(),speed:.6+Math.random()*.8});
 
 // ---------------------------------------------------------------------------
@@ -311,6 +332,7 @@ const sfx={
   hit(){this.noise(.16,{vol:.4,freq:700,to:180,q:1.2});this.tone(130,.18,{type:'square',vol:.05,slide:.5});},
   headshot(){this.hit();this.tone(1320,.35,{vol:.07,slide:1,delay:.03});this.tone(1980,.3,{vol:.04,slide:1,delay:.06});},
   turn(){this.tone(660,.06,{vol:.05,slide:1});},
+  split(){this.noise(.18,{vol:.12,freq:3200,to:1400,q:3});this.tone(990,.12,{vol:.04,slide:1.3});},
   target(){[880,1175].forEach((f,i)=>this.tone(f,.14,{vol:.06,slide:1,delay:i*.07}));},
   win(){[523,659,784,1047].forEach((f,i)=>this.tone(f,.26,{vol:.07,slide:1,delay:i*.11}));},
   lose(){[392,330,262,196].forEach((f,i)=>this.tone(f,.3,{vol:.07,slide:.98,delay:i*.14}));}
@@ -328,7 +350,8 @@ function updateHud(){
   byId('levelPick').value=String(Math.min(levelNo,LEVEL_DEFS.length));
   byId('score').textContent=practice?'STREAK '+streak+'  ·  BEST '+bestStreak:wins[0]+'  –  '+wins[1];
   const a=aim[turn];
-  byId('readout').textContent=Math.round(a.angle)+'°  /  '+Math.round(a.power)+'% POWER';
+  const type=practice?'normal':arrowSel[turn];
+  byId('readout').textContent=Math.round(a.angle)+'°  /  '+Math.round(a.power)+'% POWER'+(type==='normal'?'':'  ·  '+ARROWS[type].name.toUpperCase());
   byId('rightName').textContent=practice?'TARGET':heading(1).toUpperCase();
   ['l','r'].forEach((s,p)=>{
     const box=byId(s+'h'),hidden=p===1&&practice;
@@ -338,6 +361,50 @@ function updateHud(){
     box.setAttribute('aria-label',health[p]+' of 100 health');
     byId(s+'hp').textContent=health[p];
   });
+  syncQuiver();
+}
+function syncQuiver(){
+  const q=byId('quiver');
+  q.hidden=mode==='practice';
+  if(q.hidden)return;
+  byId('quiverLabel').textContent=heading().toUpperCase()+'  ·  '+(specialUsed[turn]?'SPECIAL USED':'1 SPECIAL LEFT');
+  q.querySelectorAll('[data-arrow]').forEach(b=>{
+    const t=b.dataset.arrow;
+    b.setAttribute('aria-pressed',arrowSel[turn]===t);
+    b.disabled=!canAim()||(t!=='normal'&&specialUsed[turn]);
+  });
+}
+function selectArrow(type){
+  if(mode==='practice'||!canAim()||!ARROWS[type])return;
+  if(type!=='normal'&&specialUsed[turn])return;
+  arrowSel[turn]=type;updateHud();
+}
+function statText(n){const s=stats[n];return s?'BEST '+s.shots+' SHOTS · '+s.acc+'%':'';}
+function fillLevelPick(){
+  levelPick.length=0;
+  LEVEL_DEFS.forEach((d,i)=>{
+    const s=stats[i];
+    levelPick.add(new Option((i+1)+'. '+d.name+(s?'  ·  best '+s.shots+' shots, '+s.acc+'%':''),i));
+  });
+  const far=progress.max>=LEVEL_DEFS.length?'  ·  reached level '+(progress.max+1):'';
+  levelPick.add(new Option('Endless (random levels)'+far,LEVEL_DEFS.length));
+  levelPick.value=String(Math.min(levelNo,LEVEL_DEFS.length));
+}
+// Records the winner's shots and accuracy for this level. Against the computer only your wins count.
+function recordWin(w){
+  record='';
+  if(mode==='cpu'&&w!==0)return;
+  const s=matchShots[w];if(!s)return;
+  const acc=Math.round(matchHits[w]/s*100),old=stats[levelNo];
+  if(!old){record='LEVEL RECORD SET';}
+  else{
+    const parts=[];
+    if(s<old.shots)parts.push('FEWEST SHOTS '+s);
+    if(acc>old.acc)parts.push('ACCURACY '+acc+'%');
+    if(parts.length)record='NEW BEST · '+parts.join(' · ');
+  }
+  stats[levelNo]={shots:old?Math.min(old.shots,s):s,acc:old?Math.max(old.acc,acc):acc};
+  store.set('stats',stats);fillLevelPick();
 }
 function hurtFlash(p){
   const el=byId(p?'rightFighter':'leftFighter');
@@ -352,25 +419,33 @@ function windCap(){
   const reach=Math.abs(archers[1].x-archers[0].x)+Math.abs(archers[1].y-archers[0].y)*.6;
   return clamp(MAX_WIND-(reach-420)*.11,11,MAX_WIND);
 }
-function newWind(){
+function rollWind(){
   // Mostly moderate, sometimes calm, occasionally a gale.
   const r=Math.random();
   const strength=r<.15?Math.random()*3:r<.85?4+Math.random()*14:16+Math.random()*(MAX_WIND-16);
-  wind=Math.round(Math.min(strength,windCap()))*(Math.random()<.5?-1:1);
+  return Math.round(Math.min(strength,windCap()))*(Math.random()<.5?-1:1);
 }
+// The next turn's wind is rolled a turn early so two-player mode can show it.
+function newWind(){wind=nextWind??rollWind();nextWind=rollWind();}
 function newMatch(){
   clearTimeout(timer);
   archers=buildLevel(levelNo).map(x=>({x,y:Math.round(surfaceY(x))}));
-  turn=0;round=1;health=[100,100];phase='ready';projectile=null;drag=null;cpuAnim=null;
+  turn=0;round=1;health=[100,100];phase='ready';projectiles=[];drag=null;cpuAnim=null;
   impacts=[];droplets=[];floaters=[];stuck=[[],[]];ghost=[null,null];
   flinch=[0,0];fall=[0,0];drawAmt=[0,0];overT=0;winner=-1;cpuShots=0;slow=0;freeze=0;
+  arrowSel=['normal','normal'];specialUsed=[false,false];pinned=[false,false];
+  matchShots=[0,0];matchHits=[0,0];turnHit=false;record='';
   aim=[{angle:45,power:70},{angle:45,power:70}];
   if(mode==='practice')placeTarget();
-  newWind();updateHud();
-  showBanner(level.name.toUpperCase(),'LEVEL '+(levelNo+1)+(mode==='practice'?' · PRACTICE':''));
+  progress={level:levelNo,max:Math.max(progress.max|0,levelNo)};store.set('progress',progress);
+  if(levelPick.options.length)fillLevelPick();
+  nextWind=null;newWind();updateHud();
+  const best=mode==='practice'?'':statText(levelNo);
+  showBanner(level.name.toUpperCase(),'LEVEL '+(levelNo+1)+(mode==='practice'?' · PRACTICE':'')+(best?'  ·  '+best:''));
   setStatus(mode==='practice'?'Aim for the target':heading()+'’s turn');
 }
-function resetAll(){wins=[0,0];hits=shots=streak=bestStreak=0;levelNo=0;newMatch();}
+// Switching mode or skill keeps your level; the best streak is all-time.
+function resetAll(){wins=[0,0];hits=shots=streak=0;newMatch();}
 function placeTarget(){
   const lo=level.R[0]+16,hi=W-14;
   for(let i=0;i<30;i++){
@@ -385,9 +460,15 @@ function nextTurn(){
     phase='ready';newWind();updateHud();setStatus('Aim for the target');return;
   }
   turn=1-turn;if(turn===0)round++;
+  let skipped='';
+  if(pinned[turn]){
+    // A rope arrow pinned this archer: they lose this turn and the shooter goes again.
+    pinned[turn]=false;skipped=heading();
+    turn=1-turn;if(turn===0)round++;
+  }
   newWind();phase='ready';updateHud();sfx.turn();
-  showBanner(heading().toUpperCase(),turn===0?'TURN '+round:'');
-  setStatus(heading()+'’s turn');
+  showBanner(heading().toUpperCase(),skipped?skipped.toUpperCase()+' IS PINNED · TURN SKIPPED':turn===0?'TURN '+round:'');
+  setStatus(skipped?skipped+' is pinned. '+heading()+' shoots again':heading()+'’s turn');
   if(mode==='cpu'&&turn===1){phase='cpu';timer=setTimeout(startCpuAim,550);}
 }
 
@@ -395,12 +476,19 @@ function nextTurn(){
 // Physics
 // ---------------------------------------------------------------------------
 function origin(p){const a=archers[p];return {x:a.x+10*dirOf(p),y:a.y-21};}
-function launch(p,angle,power){
-  const a=angle*Math.PI/180,speed=70+power*2,o=origin(p);
-  return {x:o.x,y:o.y,vx:Math.cos(a)*speed*dirOf(p),vy:-Math.sin(a)*speed,owner:p,t:0,lastPath:0,path:[[o.x,o.y]],trail:[]};
+function launch(p,angle,power,type='normal'){
+  const a=angle*Math.PI/180,speed=70+power*2,o=origin(p),k=ARROWS[type];
+  return {x:o.x,y:o.y,vx:Math.cos(a)*speed*dirOf(p),vy:-Math.sin(a)*speed,owner:p,t:0,lastPath:0,path:[[o.x,o.y]],trail:[],
+    type,g:GRAVITY*k.g,wf:k.wind,main:true};
 }
 function step(a,dt,w){
-  a.vx+=w*dt;a.vy+=GRAVITY*dt;a.x+=a.vx*dt;a.y+=a.vy*dt;a.t+=dt;
+  a.vx+=w*a.wf*dt;a.vy+=a.g*dt;a.x+=a.vx*dt;a.y+=a.vy*dt;a.t+=dt;
+}
+// A split arrow breaks into three at the top of its arc: one short, one straight on, one long.
+function splitArrow(a){
+  for(const m of [.88,1.12])projectiles.push({...a,vx:a.vx*m,path:a.path.slice(),trail:a.trail.slice(),main:false,split:true});
+  a.split=true;
+  puff(a.x,a.y,6,['#8fd3e8','#e6f6fb']);sfx.split();
 }
 function hitZone(a,p){
   const {x,y}=archers[p];
@@ -415,7 +503,7 @@ function check(a){
     if(d<=11)return {kind:'target',ring:d<=3?3:d<=6?2:1};
   }else{
     for(const p of [0,1]){
-      if(health[p]<=0||(p===a.owner&&a.t<.35))continue;
+      if(phase==='over'||health[p]<=0||(p===a.owner&&a.t<.35))continue;
       const zone=hitZone(a,p);
       if(zone)return {kind:'archer',p,zone};
     }
@@ -432,11 +520,13 @@ function check(a){
 function canAim(){return phase==='ready'&&(mode!=='cpu'||turn===0);}
 function fire(){
   if(phase!=='ready'&&phase!=='cpu')return;
-  const a=aim[turn];
-  phase='flight';drag=null;drawAmt[turn]=0;
-  projectile=launch(turn,a.angle,a.power);
-  if(mode==='practice')shots++;
-  sfx.release(a.power);updateHud();setStatus('Arrow in flight');
+  const a=aim[turn],type=mode==='practice'?'normal':arrowSel[turn];
+  if(type!=='normal')specialUsed[turn]=true;
+  arrowSel[turn]='normal';
+  phase='flight';drag=null;drawAmt[turn]=0;turnHit=false;
+  projectiles=[launch(turn,a.angle,a.power,type)];
+  if(mode==='practice')shots++;else matchShots[turn]++;
+  sfx.release(a.power);updateHud();setStatus(ARROWS[type].name+' in flight');
 }
 function addFloater(x,y,text,color,big=false){floaters.push({x,y,text,color,big,life:1.3});}
 function puff(x,y,count,colors,power=1){
@@ -456,35 +546,42 @@ function spurt(arrow,scale){
       color:i%3?'#a5253a':'#db3848',life:.55+Math.random()*.45+(scale>2?.4:0)});
   }
 }
-function resolve(r){
-  const a=projectile;projectile=null;
-  ghost[a.owner]=a.path;
-  let delay=1000;
+// Resolves one arrow. The turn ends when the last arrow in the air has landed (see frame()).
+function resolve(a,r){
+  projectiles=projectiles.filter(x=>x!==a);
+  if(a.main)ghost[a.owner]=a.path;
   if(r.kind==='archer'){
-    const p=r.p,[lo,hi]=DAMAGE[r.zone],dmg=Math.round(lo+Math.random()*(hi-lo));
+    const p=r.p,[lo,hi]=DAMAGE[r.zone],dmg=Math.max(1,Math.round((lo+Math.random()*(hi-lo))*ARROWS[a.type].dmg));
     const before=health[p];
     health[p]=Math.max(0,health[p]-dmg);
-    const ko=health[p]===0;
+    const ko=health[p]===0,self=p===a.owner;
+    if(!self&&!turnHit){turnHit=true;matchHits[a.owner]++;}
     // Embed the arrow in the archer (stored in that archer's facing-local space).
     const d=dirOf(p);
-    stuck[p].push({x:(a.x-archers[p].x)*d,y:a.y-archers[p].y,ang:Math.atan2(a.vy,a.vx*d)});
+    stuck[p].push({x:(a.x-archers[p].x)*d,y:a.y-archers[p].y,ang:Math.atan2(a.vy,a.vx*d),type:a.type});
     flinch[p]=1;hurtFlash(p);
     shake=r.zone==='head'?6:4;freeze=r.zone==='head'?.16:.09;
     spurt(a,ko?3.6:r.zone==='head'?2:1);
-    const self=p===a.owner;
     addFloater(a.x,a.y-10,(r.zone==='head'?'HEADSHOT ':'')+'-'+(before-health[p]),r.zone==='head'?'#ffe07a':'#ffd2c4',r.zone==='head');
     r.zone==='head'?sfx.headshot():sfx.hit();
     updateHud();
     if(ko){
       slow=1.1;phase='over';winner=self?1-p:a.owner;wins[winner]++;
+      recordWin(winner);
       setStatus(self?heading(p)+' shot themselves. '+heading(winner)+' wins!':heading(winner)+' wins!');
       updateHud();
       timer=setTimeout(()=>{(mode==='cpu'&&winner===1)?sfx.lose():sfx.win();},700);
       return;
     }
-    setStatus(self?'Ouch! '+heading(p)+' hit themselves':r.zone==='head'?'Headshot!':r.zone==='body'?'Solid hit!':'Clipped the legs');
+    if(a.type==='rope'&&!self){
+      pinned[p]=true;
+      addFloater(archers[p].x,archers[p].y-44,'PINNED','#d9b36c');
+      setStatus('Pinned! '+heading(p)+' loses their next turn');
+    }else setStatus(self?'Ouch! '+heading(p)+' hit themselves':r.zone==='head'?'Headshot!':r.zone==='body'?'Solid hit!':'Clipped the legs');
   }else if(r.kind==='target'){
-    hits++;streak++;bestStreak=Math.max(bestStreak,streak);
+    hits++;streak++;
+    if(streak>bestStreak){bestStreak=streak;store.set('bestStreak',bestStreak);}
+    phase='pause';
     impacts.push({x:a.x,y:a.y,vx:a.vx,vy:a.vy,onTarget:true});
     const label=r.ring===3?'BULLSEYE!':r.ring===2?'GREAT':'HIT';
     addFloater(a.x,a.y-12,label,r.ring===3?'#ffe07a':'#fff2dc',r.ring===3);
@@ -498,17 +595,16 @@ function resolve(r){
     return;
   }else if(r.kind==='ground'){
     const m=r.solid.mover, dy=m?moverOffset(m):0;
-    if(a.y<H){impacts.push({x:a.x,y:a.y-dy,vx:a.vx,vy:a.vy,mover:m});if(impacts.length>24)impacts.shift();}
+    if(a.y<H){impacts.push({x:a.x,y:a.y-dy,vx:a.vx,vy:a.vy,mover:m,type:a.type});if(impacts.length>24)impacts.shift();}
     puff(a.x,a.y,10,r.solid.label==='barricade'||r.solid.label==='pine tree'?['#a87a58','#6b4a3c','#d2a070']:['#b78b68','#8c6a58','#d2a070']);
-    sfx.thunk();shake=1.2;
+    sfx.thunk();shake=a.type==='heavy'?2.4:1.2;
     if(mode==='practice')streak=0;
-    setStatus(r.solid.label==='cliff'?missText(a):'Blocked by the '+r.solid.label);
+    if(!turnHit&&phase!=='over')setStatus(r.solid.label==='cliff'?missText(a):'Blocked by the '+r.solid.label);
   }else{
     if(mode==='practice')streak=0;
-    setStatus('The arrow sailed off the ridge');
+    if(!turnHit&&phase!=='over')setStatus('The arrow sailed off the ridge');
   }
-  updateHud();phase='pause';
-  timer=setTimeout(nextTurn,delay);
+  updateHud();
 }
 function missText(a){
   const tx=mode==='practice'?targetX:archers[1-a.owner].x;
@@ -522,12 +618,34 @@ function missText(a){
 // Computer opponent: solves the real physics with a misread of the wind,
 // then adds aiming error that shrinks as it "finds its range" each match.
 // ---------------------------------------------------------------------------
-function simMiss(p,angle,power,w,tx,ty,t0=worldT){
-  const a=launch(p,angle,power);let best=Infinity;
+function simMiss(p,angle,power,w,tx,ty,t0=worldT,type='normal'){
+  const a=launch(p,angle,power,type);let best=Infinity;
   for(let i=0;i<240*7;i++){
     step(a,SUB*2,w);
     const d=Math.hypot(a.x-tx,a.y-ty);if(d<best)best=d;
     if(d<3||a.x<-60||a.x>W+60||a.y>H+20||solidAt(a.x,a.y,t0+a.t))break;
+  }
+  return best;
+}
+// The computer spends its special arrow when it helps: a heavy arrow when one body hit
+// could finish you but a normal one couldn't, otherwise sometimes a split or rope arrow.
+function chooseCpuArrow(){
+  if(specialUsed[1])return 'normal';
+  const hp=health[0];
+  if(hp>DAMAGE.body[1]&&hp<=Math.round(DAMAGE.body[1]*ARROWS.heavy.dmg))return 'heavy';
+  if(round>=2&&Math.random()<(skill==='easy'?.2:.35))return Math.random()<.5?'split':'rope';
+  return 'normal';
+}
+function solveCpu(type,windGuess,tx,ty,t0){
+  let best={miss:Infinity,angle:45,power:70};
+  const angles=[];for(let a=22;a<=78;a+=4)angles.push(a+Math.random()*3);
+  angles.sort(()=>Math.random()-.5);
+  for(const angle of angles){
+    let bp=70,bm=Infinity;
+    for(let pw=8;pw<=100;pw+=2){const m=simMiss(1,angle,pw,windGuess,tx,ty,t0,type);if(m<bm){bm=m;bp=pw;}}
+    for(let pw=bp-2;pw<=bp+2;pw+=.2){const m=simMiss(1,angle,pw,windGuess,tx,ty,t0,type);if(m<bm){bm=m;bp=pw;}}
+    if(bm<best.miss)best={miss:bm,angle,power:clamp(bp,1,100)};
+    if(bm<2.5)break;
   }
   return best;
 }
@@ -540,21 +658,16 @@ function planCpuShot(){
   const tx=archers[0].x,ty=archers[0].y-18;
   // It fires after its draw animation, so moving rocks are judged at that moment.
   const t0=worldT+L.think+.3;
-  let best={miss:Infinity,angle:45,power:70};
-  const angles=[];for(let a=22;a<=78;a+=4)angles.push(a+Math.random()*3);
-  angles.sort(()=>Math.random()-.5);
-  for(const angle of angles){
-    let bp=70,bm=Infinity;
-    for(let pw=8;pw<=100;pw+=2){const m=simMiss(1,angle,pw,windGuess,tx,ty,t0);if(m<bm){bm=m;bp=pw;}}
-    for(let pw=bp-2;pw<=bp+2;pw+=.2){const m=simMiss(1,angle,pw,windGuess,tx,ty,t0);if(m<bm){bm=m;bp=pw;}}
-    if(bm<best.miss)best={miss:bm,angle,power:clamp(bp,1,100)};
-    if(bm<2.5)break;
-  }
-  return {angle:best.angle,power:clamp(best.power+gauss()*sigma,5,100)};
+  let type=chooseCpuArrow();
+  let best=solveCpu(type,windGuess,tx,ty,t0);
+  // A heavy arrow may not reach on long levels; fall back to a normal one.
+  if(type==='heavy'&&best.miss>6){type='normal';best=solveCpu(type,windGuess,tx,ty,t0);}
+  return {angle:best.angle,power:clamp(best.power+gauss()*sigma,5,100),type};
 }
 function startCpuAim(){
   if(phase!=='cpu')return;
   const plan=planCpuShot();
+  arrowSel[1]=plan.type;updateHud();
   cpuAnim={from:{...aim[1]},to:plan,t:0,dur:LEVELS[skill].think};
   setStatus('Computer is drawing…');
 }
@@ -570,10 +683,11 @@ function stroke(points,color,width){
 function oval(x,y,rx,ry,color){
   ctx.fillStyle=color;ctx.beginPath();ctx.ellipse(x,y,rx,ry,0,0,2*Math.PI);ctx.fill();
 }
-function arrowShape(c,x,y,ang,len=12){
+function arrowShape(c,x,y,ang,len=12,type='normal'){
   const dx=Math.cos(ang),dy=Math.sin(ang);
   line(c,x-(len-2)*dx,y-(len-2)*dy,x,y,'#332e3a');
-  line(c,x-len*dx,y-len*dy,x-(len-3)*dx,y-(len-3)*dy,'#eab988',2);
+  line(c,x-len*dx,y-len*dy,x-(len-3)*dx,y-(len-3)*dy,(ARROWS[type]||ARROWS.normal).fletch,2);
+  if(type==='heavy')rect(c,x-1-dx,y-1-dy,2,2,'#1b1822'); // iron head
 }
 const easeOut=t=>1-(1-t)**3;
 function archer(p){
@@ -608,12 +722,18 @@ function archer(p){
   const flex=drawAmt[p]*1.2;
   stroke([[5-flex,-9],[8,-6],[10,-2],[10,2],[8,7],[5-flex,10]],'#915b35',1.4);
   stroke([[5-flex,-9],[pull,0],[5-flex,10]],'#f9ddba',.65);
-  if(nocked)arrowShape(ctx,pull+13,0,0,13);
+  if(nocked)arrowShape(ctx,pull+13,0,0,13,mode==='practice'?'normal':arrowSel[p]);
   ctx.restore();
   stroke([[0,-22],[4,-19],[9+10*Math.cos(angle),-21-10*Math.sin(angle)]],avatar.coat,2.3);
   stroke([[-2,-22],[-5,-19],[9+pull*Math.cos(angle),-21-pull*Math.sin(angle)]],avatar.skin,1.7);
-  for(const s of stuck[p])arrowShape(ctx,s.x+Math.cos(s.ang)*2.5,s.y+Math.sin(s.ang)*2.5,s.ang,11);
+  for(const s of stuck[p])arrowShape(ctx,s.x+Math.cos(s.ang)*2.5,s.y+Math.sin(s.ang)*2.5,s.ang,11,s.type);
   ctx.restore();
+  if(pinned[p]){
+    // rope from the waist to a stake behind the archer
+    const d=dirOf(p);
+    stroke([[x,y-14],[x-6*d,y-6],[x-11*d,y]],'#d9b36c',1);
+    rect(ctx,x-12*d-1,y-4,2,5,'#6b4a3c');
+  }
 }
 function drawTarget(){
   const ty=targetY();
@@ -647,6 +767,20 @@ function drawWind(){
   }else{ctx.fillText('CALM',cx,y+15);}
   ctx.textAlign='left';ctx.fillStyle='#c9bccf';
   if(sign)ctx.fillText(String(Math.abs(wind)),cx+(sign>0?-40:28),y+15);
+  // Two players: show the wind the other player will get.
+  if(mode==='local'&&nextWind!==null&&phase!=='over'){
+    const nx=cx+46,ns=Math.abs(nextWind)/MAX_WIND,nsign=Math.sign(nextWind);
+    ctx.fillStyle='rgba(32,28,44,.82)';ctx.fillRect(nx,y,40,18);
+    ctx.textAlign='center';ctx.fillStyle='#9d91a5';ctx.fillText('NEXT',nx+20,y+7);
+    ctx.fillStyle=ns>.66?'#ff9a7a':ns>.3?'#ffd28f':'#e9f1d9';
+    if(nsign){
+      const nl=Math.round(3+14*ns),c=nx+13;
+      ctx.fillRect(c-nl/2,y+11,nl,2);
+      const tip=c+nsign*nl/2;
+      poly(ctx,[[tip+nsign*3,y+12],[tip,y+10],[tip,y+14]],ctx.fillStyle);
+      ctx.fillStyle='#c9bccf';ctx.fillText(String(Math.abs(nextWind)),nx+31,y+15);
+    }else ctx.fillText('CALM',nx+20,y+15);
+  }
   ctx.restore();
 }
 function drawAimAids(){
@@ -658,11 +792,11 @@ function drawAimAids(){
     for(let i=0;i<g.length;i+=2)ctx.fillRect(Math.round(g[i][0]),Math.round(g[i][1]),1,1);
   }
   // short launch preview (no wind: reading the wind is your job)
-  const s=launch(p,a.angle,a.power);
+  const s=launch(p,a.angle,a.power,mode==='practice'?'normal':arrowSel[p]);
   for(let i=1;i<=12;i++){
     const t=i*.035;
     ctx.globalAlpha=1-i/13;
-    rect(ctx,s.x+s.vx*t-1,s.y+s.vy*t+.5*GRAVITY*t*t-1,2,2,'#ffe2ab');
+    rect(ctx,s.x+s.vx*t-1,s.y+s.vy*t+.5*s.g*t*t-1,2,2,'#ffe2ab');
   }
   ctx.globalAlpha=1;
   // angle tag
@@ -684,6 +818,10 @@ function drawAimAids(){
   }
 }
 function drawFlight(a){
+  // a rope arrow pays out its rope behind it
+  if(a.type==='rope'&&a.path.length>1){
+    ctx.globalAlpha=.7;stroke([...a.path,[a.x,a.y]],'#d9b36c',.8);ctx.globalAlpha=1;
+  }
   // fading trail
   for(let i=1;i<a.trail.length;i++){
     ctx.globalAlpha=i/a.trail.length*.5;
@@ -697,7 +835,7 @@ function drawFlight(a){
     poly(ctx,[[x,3],[x-4,9],[x+4,9]],'#ffe2ab');
     ctx.font='bold 7px monospace';ctx.textAlign='center';ctx.fillStyle='#ffe2ab';
     ctx.fillText(Math.round(-a.y/4)+'m',x,18);
-  }else arrowShape(ctx,a.x,a.y,Math.atan2(a.vy,a.vx));
+  }else arrowShape(ctx,a.x,a.y,Math.atan2(a.vy,a.vx),12,a.type);
 }
 function textOutlined(text,x,y,color,size){
   ctx.font='bold '+size+'px monospace';ctx.textAlign='center';
@@ -711,12 +849,12 @@ function draw(){
   ctx.imageSmoothingEnabled=false;ctx.drawImage(landscape,0,0);
   drawWind();
   for(const m of movers)ctx.drawImage(m.sprite,Math.round(m.x-m.w/2-6),Math.round(m.y-6+moverOffset(m)));
-  for(const i of impacts)if(!i.onTarget)arrowShape(ctx,i.x,i.y+(i.mover?moverOffset(i.mover):0),Math.atan2(i.vy,i.vx));
+  for(const i of impacts)if(!i.onTarget)arrowShape(ctx,i.x,i.y+(i.mover?moverOffset(i.mover):0),Math.atan2(i.vy,i.vx),12,i.type);
   archer(0);
   if(mode==='practice'){drawTarget();for(const i of impacts)if(i.onTarget)arrowShape(ctx,i.x,i.y,Math.atan2(i.vy,i.vx));}
   else archer(1);
   if(canAim())drawAimAids();
-  if(projectile)drawFlight(projectile);
+  for(const a of projectiles)drawFlight(a);
   ctx.save();
   for(const d of droplets){ctx.globalAlpha=clamp(d.life*4,0,1);oval(d.x,d.y,d.radius,d.radius*.8,d.color);}
   ctx.restore();
@@ -741,7 +879,8 @@ function draw(){
     const youLost=mode==='cpu'&&winner===1;
     textOutlined(youLost?'DEFEATED':heading(winner).toUpperCase()+' WINS',W/2,104,youLost?'#c0b1e8':'#ffd28f',22);
     textOutlined(wins[0]+'  –  '+wins[1],W/2,128,'#fff2dc',12);
-    if(Math.floor(overT*2)%2===0||k<1)textOutlined('Click or press Space for the next level',W/2,152,'#e6dce6',8);
+    if(record)textOutlined(record,W/2,142,'#ffe07a',8);
+    if(Math.floor(overT*2)%2===0||k<1)textOutlined('Click or press Space for the next level',W/2,record?158:152,'#e6dce6',8);
     ctx.globalAlpha=1;
   }
 }
@@ -779,15 +918,21 @@ function frame(now){
     drawAmt[1]=k;
     if(c.t>c.dur+.3){aim[1]={...c.to};cpuAnim=null;fire();}
   }
-  if(projectile&&dt>0){
-    const a=projectile;let left=dt;
-    while(left>1e-6&&projectile){
-      const h=Math.min(SUB,left);left-=h;step(a,h,wind);
-      if(a.path.length===0||a.t-a.lastPath>=.02){a.path.push([a.x,a.y]);a.lastPath=a.t;}
-      const r=check(a);if(r){resolve(r);break;}
+  if(projectiles.length&&dt>0){
+    // Split children added this frame start moving next frame, from the same point.
+    for(const a of projectiles.slice()){
+      let left=dt,done=false;
+      while(left>1e-6){
+        const h=Math.min(SUB,left);left-=h;
+        const rising=a.vy<0;step(a,h,wind);
+        if(a.type==='split'&&!a.split&&rising&&a.vy>=0)splitArrow(a);
+        if(a.path.length===0||a.t-a.lastPath>=.02){a.path.push([a.x,a.y]);a.lastPath=a.t;}
+        const r=check(a);if(r){resolve(a,r);done=true;break;}
+      }
+      if(!done){a.trail.push([a.x,a.y]);if(a.trail.length>14)a.trail.shift();}
     }
-    if(projectile){a.trail.push([a.x,a.y]);if(a.trail.length>14)a.trail.shift();}
   }
+  if(!projectiles.length&&phase==='flight'){phase='pause';updateHud();timer=setTimeout(nextTurn,1000);}
   if(droplets.length){
     for(const d of droplets){
       d.x+=d.vx*dt;d.y+=d.vy*dt;d.vy+=(d.dust?90:135)*dt;d.life-=dt;
@@ -847,6 +992,8 @@ document.addEventListener('keydown',e=>{
   if(e.key===' '&&phase==='over'){e.preventDefault();sfx.ensure();rematchIfOver();return;}
   if(e.key==='Escape'&&drag){drag=null;drawAmt[turn]=0;setStatus('Shot cancelled');return;}
   if(!canAim()||drag)return;
+  const pick=Object.keys(ARROWS).find(t=>ARROWS[t].key===e.key);
+  if(pick){e.preventDefault();selectArrow(pick);return;}
   const a=aim[turn],stepSize=e.shiftKey?5:1;
   switch(e.key){
     case 'ArrowUp':a.angle=clamp(a.angle+stepSize,2,88);break;
@@ -887,9 +1034,10 @@ selected.forEach((choice,p)=>{
   picker.value=choice;
   picker.onchange=()=>{selected[p]=Number(picker.value);field.focus({preventScroll:true,focusVisible:false});};
 });
-const levelPick=byId('levelPick');
-LEVEL_DEFS.forEach((d,i)=>levelPick.add(new Option((i+1)+'. '+d.name,i)));
-levelPick.add(new Option('Endless (random levels)',LEVEL_DEFS.length));
+document.querySelectorAll('[data-arrow]').forEach(button=>button.onclick=()=>{
+  selectArrow(button.dataset.arrow);field.focus({preventScroll:true,focusVisible:false});
+});
+fillLevelPick();
 levelPick.onchange=()=>{levelNo=Number(levelPick.value);wins=[0,0];newMatch();field.focus({preventScroll:true,focusVisible:false});};
 syncButtons();syncSound();resetAll();resizeField();
 window.addEventListener('resize',resizeField);requestAnimationFrame(frame);
